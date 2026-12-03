@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -23,12 +24,18 @@ internal static class Launcher
     private static string Game { get { return Path.Combine(Bin, "Cyberpunk2077.exe"); } }
     private static readonly Regex Section = new Regex(@"(?ms)^\[DlssNr\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)");
     private static Window window;
-    private static RadioButton max, combat;
+    private enum Profile { Combat, HQ, Showcase }
+    private static RadioButton max, combat, showcase;
     private static CheckBox everyFrame;
     private static Button launch, benchmark;
     private static TextBlock status;
-    private static bool? wasRunning;
-    private static DateTime pendingUntil;
+    private static Process session;
+    private static Profile active, queued;
+    private static bool hasQueue, queuedFullRate, dropped, registered;
+    private static IntPtr launcherHandle;
+    private const int CombatHotkey = 1;
+    private const string CombatCommand = "# Cyberpunk Graphics Launcher - Combat only\r\nCompare=2\r\n";
+    private static string ControlFile { get { return Path.Combine(Bin, "dlssnr-set.txt"); } }
 
     private static string LocateGame()
     {
@@ -63,6 +70,10 @@ internal static class Launcher
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 
     private static void Focus(IntPtr hwnd)
     {
@@ -90,6 +101,7 @@ internal static class Launcher
                     ((Image)window.FindName("Hero")).Source = new BitmapImage(new Uri(banner));
                 max = (RadioButton)window.FindName("Max");
                 combat = (RadioButton)window.FindName("Combat");
+                showcase = (RadioButton)window.FindName("Showcase");
                 everyFrame = (CheckBox)window.FindName("EveryFrame");
                 launch = (Button)window.FindName("Launch");
                 benchmark = (Button)window.FindName("Benchmark");
@@ -98,17 +110,25 @@ internal static class Launcher
                     throw new FileNotFoundException("Install OptiScaler DLSS5 v1.3.0 and configure its neural runtime first. Expected " + Ini);
                 string body = GetSection(File.ReadAllText(Ini)).Value;
                 combat.IsChecked = String.Equals(Value(body, "Enabled"), "false", StringComparison.OrdinalIgnoreCase);
-                max.IsChecked = combat.IsChecked != true;
-                everyFrame.IsChecked = Value(body, "WorkingScale") == ModelScale &&
+                showcase.IsChecked = combat.IsChecked != true && Value(body, "Passes") == "4";
+                max.IsChecked = !Selected(Profile.Combat) && !Selected(Profile.Showcase);
+                everyFrame.IsChecked = Selected(Profile.HQ) && Value(body, "WorkingScale") == ModelScale &&
                     String.Equals(Value(body, "CacheEnabled"), "false", StringComparison.OrdinalIgnoreCase);
-                launch.Click += delegate { Start(false); };
-                benchmark.Click += delegate { Start(true); };
-                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                ((Button)window.FindName("Drop")).Click += delegate { DropToCombat(); };
+                launch.Click += delegate { Action(false); };
+                benchmark.Click += delegate { Action(true); };
+                window.SourceInitialized += delegate {
+                    launcherHandle = new WindowInteropHelper(window).Handle;
+                    HwndSource.FromHwnd(launcherHandle).AddHook(OnWindowMessage);
+                };
+                status.Text = "Choose a profile to launch.";
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
                 timer.Tick += delegate { Refresh(); };
-                timer.Start();
-                Refresh();
+                window.Loaded += delegate { Refresh(); timer.Start(); };
                 new Application().Run(window);
                 timer.Stop();
+                SetHotkey(false);
+                if (session != null) session.Dispose();
             }
             catch (Exception error) { MessageBox.Show(error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }
         }
@@ -133,7 +153,7 @@ internal static class Launcher
         return values[0].Groups["value"].Value;
     }
 
-    private static void Apply(bool useMax, bool fullRate)
+    private static void Apply(Profile profile, bool fullRate)
     {
         foreach (string name in new[] {"Cyberpunk2077.exe", "dxgi.dll", "nvngx_dlssnr.dll", "nvngx.dll_dlssnr.dll"})
             if (!File.Exists(Path.Combine(Bin, name)))
@@ -143,10 +163,10 @@ internal static class Launcher
         string text = encoding.GetString(original);
         Group section = GetSection(text);
         string body = section.Value;
-        // Keep the HQ parameters ready even when starting in Combat so F8 can restore HQ live.
-        string[,] values = { {"Enabled", useMax ? "true" : "false"}, {"ToggleKey", "119"},
-            {"WorkingScale", ModelScale}, {"Passes", "2"}, {"Style", "1"}, {"PassStyles", "1"},
-            {"CacheEnabled", fullRate ? "false" : "true"}, {"CacheInterval", "2"}, {"CacheAdaptive", "auto"},
+        bool four = profile == Profile.Showcase;
+        string[,] values = { {"Enabled", profile == Profile.Combat ? "false" : "true"}, {"ToggleKey", "-1"}, {"CompareKey", "-1"},
+            {"WorkingScale", ModelScale}, {"Passes", four ? "4" : "2"}, {"Style", "1"}, {"PassStyles", four ? "1,1,1" : "1"},
+            {"CacheEnabled", four || (profile == Profile.HQ && fullRate) ? "false" : "true"}, {"CacheInterval", "2"}, {"CacheAdaptive", "auto"},
             {"MotionFade", "0.35"}, {"PreSr", "false"}, {"ScalingDownscaler", "auto"} };
         for (int index = 0; index < values.GetLength(0); index++)
         {
@@ -172,45 +192,221 @@ internal static class Launcher
     {
         handle = IntPtr.Zero;
         Process[] games = Process.GetProcessesByName("Cyberpunk2077");
+        bool running = false;
         foreach (Process game in games)
         {
             using (game)
             {
-                try { if (handle == IntPtr.Zero) handle = game.MainWindowHandle; }
+                try
+                {
+                    if (game.HasExited) continue;
+                    running = true;
+                    if (handle == IntPtr.Zero) handle = game.MainWindowHandle;
+                }
                 catch (InvalidOperationException) { }
             }
         }
-        return games.Length != 0;
+        return running;
+    }
+
+    private static bool Selected(Profile profile)
+    {
+        var button = profile == Profile.Showcase ? showcase : profile == Profile.HQ ? max : combat;
+        return button.IsChecked == true;
+    }
+
+    private static Profile Selection()
+    {
+        return Selected(Profile.Showcase) ? Profile.Showcase : Selected(Profile.HQ) ? Profile.HQ : Profile.Combat;
+    }
+
+    private static bool InForeground()
+    {
+        uint pid;
+        GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+        return session != null && !session.HasExited && pid == session.Id;
+    }
+
+    private static void SetHotkey(bool enable)
+    {
+        if (enable == registered || launcherHandle == IntPtr.Zero) return;
+        if (!enable)
+        {
+            UnregisterHotKey(launcherHandle, CombatHotkey);
+            registered = false;
+        }
+        else if (RegisterHotKey(launcherHandle, CombatHotkey, 0x4000 /* MOD_NOREPEAT */, 0x77 /* F8 */))
+            registered = true;
+    }
+
+    private static IntPtr OnWindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == 0x0312 && wParam.ToInt32() == CombatHotkey && InForeground())
+        {
+            DropToCombat();
+            handled = true;
+        }
+        return IntPtr.Zero;
+    }
+
+    private static bool awaitingCombat;
+    private static void DropToCombat()
+    {
+        if (session == null || session.HasExited || active == Profile.Combat || dropped) return;
+        // The render thread reads this complete command between frames. Never ask it to create a model.
+        string temp = ControlFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, CombatCommand, new UTF8Encoding(false));
+            File.Move(temp, ControlFile);
+            dropped = true;
+            awaitingCombat = true;
+            SetHotkey(false);
+            status.Text = "Combat requested. The mod will apply it when rendering resumes.";
+        }
+        catch (IOException error) { status.Text = "Combat request could not be sent. " + error.Message; }
+        catch (UnauthorizedAccessException error) { status.Text = error.Message; }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    private static void ClearPreviousCommand()
+    {
+        if (!File.Exists(ControlFile)) return;
+        if (File.ReadAllText(ControlFile) != CombatCommand)
+            throw new IOException("Another OptiScaler live command is pending. Review dlssnr-set.txt before launching.");
+        File.Delete(ControlFile);
+    }
+
+    private static IntPtr externalHandle;
+    private static bool external;
+    private static DateTime nextScan;
+    private static DateTime launchAfter;
+    private static readonly string GameSettings = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"CD Projekt Red\Cyberpunk 2077\UserSettings.json");
+    private static byte[] beforeBenchmark;
+    private static readonly Regex Difficulty = new Regex(
+        @"(?<first>""name""\s*:\s*""GameDifficulty""\s*,[^{}]*?""value""\s*:\s*"")[^""]+(?<middle>""\s*,\s*""index""\s*:\s*)\d+(?=\s*[,}])");
+
+    // The built-in benchmark can change only difficulty to Hard/2. Restore the snapshot
+    // only when the entire file matches that exact transition, including its encoding.
+    private static void RestoreBenchmarkDifficulty(string path, byte[] original)
+    {
+        if (original == null || !File.Exists(path)) return;
+        var utf8 = new UTF8Encoding(false, true);
+        string previous = utf8.GetString(original);
+        if (Difficulty.Matches(previous).Count != 1) return;
+        byte[] expected = utf8.GetBytes(Difficulty.Replace(previous, "${first}Hard${middle}2"));
+        if (expected.SequenceEqual(original)) return;
+        using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var data = new MemoryStream())
+        {
+            input.CopyTo(data);
+            if (!data.ToArray().SequenceEqual(expected)) return;
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try { File.WriteAllBytes(temp, original); File.Replace(temp, path, null); }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
     }
 
     private static void Refresh()
     {
-        IntPtr handle;
-        bool running = FindGame(out handle);
-        bool pending = !running && DateTime.UtcNow < pendingUntil;
-        max.IsEnabled = combat.IsEnabled = everyFrame.IsEnabled = benchmark.IsEnabled = !running && !pending;
-        launch.IsEnabled = !pending && (!running || handle != IntPtr.Zero);
-        launch.Content = running ? "Return to game" : pending ? "Starting game…" : "Launch game";
-        if (running) pendingUntil = DateTime.MinValue;
-        if (wasRunning != running && !pending)
-            status.Text = running ? "Press F8 in Cyberpunk to change modes." : "Your selected profile applies when you launch.";
-        wasRunning = running;
+        if (session != null && session.HasExited)
+        {
+            int code = session.ExitCode;
+            session.Dispose();
+            session = null;
+            SetHotkey(false);
+            hasQueue = hasQueue && code == 0;
+            awaitingCombat = false;
+            nextScan = DateTime.MinValue;
+            status.Text = code == 0 ? "Game closed. Choose a profile to launch." :
+                "Cyberpunk exited with code " + code + ". Choose a profile to launch again.";
+            if (beforeBenchmark != null)
+            {
+                try { RestoreBenchmarkDifficulty(GameSettings, beforeBenchmark); }
+                catch (Exception error) { hasQueue = false; status.Text = "Check game difficulty after the benchmark. " + error.Message; }
+                finally { beforeBenchmark = null; }
+            }
+            if (hasQueue)
+            {
+                launchAfter = DateTime.UtcNow.AddSeconds(2);
+                status.Text = "Waiting for Cyberpunk to finish closing before launching " + queued + ".";
+            }
+        }
+        if (session == null && DateTime.UtcNow >= nextScan)
+        {
+            external = FindGame(out externalHandle);
+            nextScan = DateTime.UtcNow.AddSeconds(1);
+            if (hasQueue && DateTime.UtcNow >= launchAfter)
+            {
+                hasQueue = false;
+                if (external) status.Text = "Another Cyberpunk session is open. Queued launch cancelled.";
+                else Start(queued, queuedFullRate, false);
+            }
+        }
+        if (awaitingCombat && !File.Exists(ControlFile))
+        {
+            awaitingCombat = false;
+            status.Text = "Combat active. Choose a quality profile for your next launch.";
+        }
+        SetHotkey(session != null && active != Profile.Combat && !dropped && InForeground());
+        bool owned = session != null;
+        bool busy = owned || external;
+        bool editable = !hasQueue && (owned || !external);
+        max.IsEnabled = combat.IsEnabled = showcase.IsEnabled = editable;
+        everyFrame.IsEnabled = editable && Selected(Profile.HQ);
+        launch.IsEnabled = !external || owned || externalHandle != IntPtr.Zero;
+        launch.Content = hasQueue ? "Cancel queued launch" : owned ? "Launch selected after exit" :
+            external ? "Return to game" : "Launch game";
+        benchmark.IsEnabled = owned || (!busy && !hasQueue);
+        benchmark.Content = busy ? "Return to game" : "Run benchmark";
+        ((Button)window.FindName("Drop")).IsEnabled = owned && active != Profile.Combat && !dropped;
     }
 
-    private static void Start(bool runBenchmark)
+    private static void Action(bool secondary)
+    {
+        if (session == null && hasQueue)
+        {
+            hasQueue = false;
+            status.Text = "Queued launch cancelled.";
+            Refresh();
+            return;
+        }
+        if (session != null)
+        {
+            if (session.HasExited) { Refresh(); return; }
+            if (secondary) { Focus(session.MainWindowHandle); return; }
+            hasQueue = !hasQueue;
+            if (hasQueue)
+            {
+                queued = Selection();
+                queuedFullRate = everyFrame.IsChecked == true;
+                status.Text = queued + " queued. Save and quit normally to launch it.";
+            }
+            else status.Text = "Queued launch cancelled.";
+        }
+        else Start(Selection(), everyFrame.IsChecked == true, secondary);
+        Refresh();
+    }
+
+    private static void Start(Profile profile, bool fullRate, bool runBenchmark)
     {
         try
         {
             IntPtr handle;
             if (FindGame(out handle)) { Focus(handle); return; }
-            if (DateTime.UtcNow < pendingUntil) return;
-            bool useMax = max.IsChecked == true;
-            Apply(useMax, everyFrame.IsChecked == true);
-            using (var process = Process.Start(new ProcessStartInfo(Game, runBenchmark ? "-benchmark" : "")
-                { WorkingDirectory = Bin, UseShellExecute = false })) { }
-            pendingUntil = DateTime.UtcNow.AddSeconds(8);
-            status.Text = "Starting Cyberpunk with " + (useMax ? "Max realism." : "Combat mode.");
-            Refresh();
+            ClearPreviousCommand();
+            Apply(profile, fullRate);
+            beforeBenchmark = runBenchmark && File.Exists(GameSettings) ? File.ReadAllBytes(GameSettings) : null;
+            session = Process.Start(new ProcessStartInfo(Game, runBenchmark ? "-benchmark" : "")
+                { WorkingDirectory = Bin, UseShellExecute = false });
+            active = profile;
+            dropped = false;
+            awaitingCombat = false;
+            external = false;
+            status.Text = profile == Profile.Combat ? "Combat started. Quality profiles apply on the next launch." :
+                profile + " started. Keep the launcher open for F8.";
         }
         catch (Exception error) { status.Text = error.Message; }
     }

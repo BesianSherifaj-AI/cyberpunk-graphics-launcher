@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([string] $OutputDirectory = (Join-Path $PSScriptRoot "build"))
+param([string] $OutputDirectory)
 $ErrorActionPreference = "Stop"
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot "build" }
 $framework = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
 $compiler = Join-Path $framework "csc.exe"
 if (!(Test-Path -LiteralPath $compiler)) { throw "Install the 64-bit .NET Framework 4.8 Windows components to build this launcher." }

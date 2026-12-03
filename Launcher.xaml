@@ -43,15 +43,16 @@
     </Grid>
     <StackPanel Margin="25,19,25,20">
       <TextBlock Text="Starting profile" FontSize="18" FontWeight="SemiBold"/>
-      <TextBlock Text="Both profiles use your current resolution, ray tracing and frame generation settings." FontSize="13" Foreground="#BDC9CA" TextWrapping="Wrap" Margin="0,5,0,13"/>
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <RadioButton Name="Max" GroupName="Profile" Tag="Max HQ" AutomationProperties.Name="Max HQ" Style="{StaticResource ProfileButton}"><TextBlock Text="Two Natural passes at 2× resolution on each axis, downsampled for display." FontSize="13" TextWrapping="Wrap" Foreground="#C3CCCC"/></RadioButton>
-        <RadioButton Grid.Column="2" Name="Combat" GroupName="Profile" Tag="Combat" AutomationProperties.Name="Combat" Style="{StaticResource ProfileButton}"><TextBlock Text="Neural rendering off for a higher frame rate." FontSize="13" TextWrapping="Wrap" Foreground="#C3CCCC"/></RadioButton>
-      </Grid>
-      <CheckBox Name="EveryFrame" Content="Refresh HQ detail every rendered frame (slower)" Foreground="#E0EAE9" FontSize="13" Margin="2,14,0,0" ToolTip="By default HQ carries neural detail between frames using the game's motion vectors. Combat always disables neural rendering."/>
-      <Border Background="#1B2426" CornerRadius="5" Padding="13,12" Margin="0,15,0,17"><DockPanel>
-        <Border DockPanel.Dock="Left" BorderBrush="#728789" BorderThickness="1" CornerRadius="4" Padding="8,2" Margin="0,0,10,0"><TextBlock Text="F8" Foreground="#C9F2F0" FontWeight="SemiBold" FontSize="14"/></Border>
-        <TextBlock Text="Switch between Max and Combat while playing." TextWrapping="Wrap" FontSize="14" VerticalAlignment="Center"/>
+      <TextBlock Text="All three use your existing resolution, ray tracing and frame generation." FontSize="13" Foreground="#BDC9CA" TextWrapping="Wrap" Margin="0,5,0,13"/>
+      <UniformGrid Columns="3">
+        <RadioButton Name="Showcase" GroupName="Profile" Tag="Showcase 4×" AutomationProperties.Name="Showcase 4-pass" Style="{StaticResource ProfileButton}" Margin="0,0,4,0"><TextBlock Text="Four Natural passes at 2× width and height, every rendered frame." FontSize="13" TextWrapping="Wrap" Foreground="#C3CCCC"/></RadioButton>
+        <RadioButton Name="Max" GroupName="Profile" Tag="Max HQ" AutomationProperties.Name="Max HQ" Style="{StaticResource ProfileButton}" Margin="3,0"><TextBlock Text="Two Natural passes at the same resolution, with adaptive refresh." FontSize="13" TextWrapping="Wrap" Foreground="#C3CCCC"/></RadioButton>
+        <RadioButton Name="Combat" GroupName="Profile" Tag="Combat" AutomationProperties.Name="Combat" Style="{StaticResource ProfileButton}" Margin="4,0,0,0"><TextBlock Text="Neural detail off for faster gameplay." FontSize="13" TextWrapping="Wrap" Foreground="#C3CCCC"/></RadioButton>
+      </UniformGrid>
+      <CheckBox Name="EveryFrame" Content="Refresh Max HQ detail every rendered frame" Foreground="#E0EAE9" FontSize="13" Margin="2,14,0,0"/>
+      <Border Background="#1B2426" CornerRadius="5" Padding="13,10" Margin="0,15,0,17"><DockPanel>
+        <Button Name="Drop" DockPanel.Dock="Right" Content="Use Combat now" Style="{StaticResource Action}" Background="#263032" BorderBrush="#4C5C5E" Foreground="#ECF1EE" Margin="12,0,0,0"/>
+        <TextBlock Text="F8 lowers quality to Combat while playing. To raise quality, select a profile and launch it after you quit." TextWrapping="Wrap" FontSize="14" VerticalAlignment="Center"/>
       </DockPanel></Border>
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="1.7*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Button Name="Launch" Content="Launch game" Style="{StaticResource Action}"/>

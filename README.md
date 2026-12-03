@@ -1,6 +1,6 @@
 # Cyberpunk Graphics Launcher
 
-A small Windows launcher for switching between two neural rendering profiles in Cyberpunk 2077. Pick **Max HQ** or **Combat**, then choose **Launch game** or **Run benchmark**. During play, press **F8** to switch profiles. The mod displays **Neural Rendering On** for HQ and **Off** for Combat. Your choice in the launcher sets the starting profile for the next launch.
+Choose **Showcase 4×**, **Max HQ** or **Combat**, then click **Launch game** or **Run benchmark**. Keep the launcher open during play. Press **F8** to drop into Combat. To raise quality again, select the profile in the launcher, click **Launch selected after exit**, then save and quit Cyberpunk normally. The launcher starts the selected profile in a new game process. You can cancel the queue before you exit.
 
 ## Requirements
 
@@ -11,28 +11,41 @@ A small Windows launcher for switching between two neural rendering profiles in 
 
 Download the ZIP from [Releases](https://github.com/BesianSherifaj-AI/cyberpunk-graphics-launcher/releases/latest), extract it and open **Cyberpunk Graphics Launcher.exe**. The launcher looks for common Epic, Steam and GOG installation locations. For a custom location it prompts for `Cyberpunk2077.exe` and remembers the folder. You can also set `CYBERPUNK2077_DIR` to the game root or its `bin\x64` folder.
 
-**2× frame generation** inserts one generated frame per rendered frame. **Two neural passes** run the Natural detail model twice. **Neural supersampling** increases the model's internal resolution before downsampling for display. The launcher configures the neural effect. You control frame generation, DLAA and ray tracing in Cyberpunk.
+## Profiles
+
+- **Showcase 4×** runs four Natural neural detail passes on every rendered frame. The model operates at twice the display width and height. At 1920×1080 output that is 3840×2160, filtered back to 1080p. It is the most GPU-intensive profile.
+- **Max HQ** runs two Natural passes at the same working resolution. Its adaptive cache refreshes every second rendered frame or earlier where surfaces are newly visible. Select **Refresh Max HQ detail every rendered frame** for the previous full-rate HQ option.
+- **Combat** turns off the neural detail pass. All three profiles use your existing in-game resolution, DLAA, ray tracing and frame generation.
+
+The **4×** label counts neural passes. The RTX 4090 setup below uses NVIDIA 2× frame generation, which inserts one generated frame for each rendered frame. NVIDIA's native 4× Multi Frame Generation requires different hardware. [NVIDIA frame generation support](https://www.nvidia.com/en-us/geforce/news/gfecnt/20251/dlss4-multi-frame-generation-ai-innovations/)
+
+## Switching during play
+
+A GPU hang on the test system coincided with the first neural model allocation partway through a Combat session. This release disables the mod's native toggle and comparison shortcuts. F8 in the foreground game, or **Use Combat now** in the launcher, sends a single off command for the render thread to consume. Repeated presses leave Combat active until the game exits. Quality increases and changes between Max HQ and Showcase take effect at startup.
+
+Start Cyberpunk through this launcher to use F8 and the launch queue. In menus the command can wait until game rendering resumes. Closing the launcher cancels any queued launch. The launcher never initiates a game exit.
 
 ## Configuration and recovery
 
-**Max HQ** runs two Natural neural passes at twice the output width and height. At 1920×1080, the model processes 3840×2160 and the result is filtered back to 1080p with Lanczos3. The game still renders at its own selected resolution. By default an adaptive two-frame cache carries the detail using game motion vectors and refreshes early when new surfaces appear. Fast-moving pixels can blend up to 35% toward the original game image to reduce dragging on thin edges.
+The launcher updates the neural settings in the existing `[DlssNr]` section of `OptiScaler.ini` before launching. On the first change it saves the previous configuration as `OptiScaler.ini.before-graphics-launcher.bak` in the same folder. To restore it, close Cyberpunk and copy that backup over `OptiScaler.ini`. During play the launcher uses OptiScaler's one-shot `dlssnr-set.txt` control for Combat. If another tool already has a pending command, the launcher leaves it alone.
 
-For full-rate detail, select **Refresh HQ detail every rendered frame (slower)**. Both modes use the same spatial resolution. **Combat** switches off the neural effect. It keeps your existing DLAA, ray reconstruction, path tracing and frame-generation selections. If you launch in Combat, F8 still brings back the chosen HQ cadence.
-
-Profile selection takes effect when you launch the game or its benchmark. The launcher updates the neural settings in the existing `[DlssNr]` section of `OptiScaler.ini` and preserves the other sections. On its first file change, it saves the previous configuration beside the original as `OptiScaler.ini.before-graphics-launcher.bak`. To restore that snapshot, close Cyberpunk, then copy the backup over `OptiScaler.ini`. The executable starts the game directly. While Cyberpunk is open, the launch button brings the game back to the foreground.
+Cyberpunk v2.5 can reset difficulty to Hard during its built-in benchmark. If the launcher stays open, it restores the prior settings file when the difficulty reset is the only change. Any other settings edit prevents that restore.
 
 ## RTX 4090 benchmark
 
-Cyberpunk 2077 v2.5, 1920×1080, RTX 4090, Core i7-13700K, native DLAA, ray reconstruction, path tracing and NVIDIA 2× frame generation. The FPS figures include generated frames. These are results from individual built-in benchmark runs with capture off.
+Cyberpunk 2077 v2.5 at 1920×1080 with a Core i7-13700K, native DLAA, ray reconstruction, path tracing and NVIDIA 2× frame generation. These uncaptured built-in benchmark averages include generated frames. The two-pass figures are from earlier runs of the same rendering configurations.
 
-- Max HQ with adaptive refresh (default) — 92.4 FPS average, 82.1 minimum.
-- Max HQ refreshing every rendered frame — 71.1 FPS average, 67.9 minimum.
-- Combat — 139.7 FPS average, 127.2 minimum.
+- Showcase 4× — 47.8 FPS average, 46.2 minimum. The mod reported four Natural passes at a 3840×2160 working resolution.
+- Max HQ, adaptive — 92.4 FPS average, 82.1 minimum.
+- Max HQ, every rendered frame — 71.1 FPS average, 67.9 minimum.
+- Combat — 140.0 FPS average, 127.3 minimum.
 
-The neural runtime reported both Natural passes at 3840×2160. An adaptive result depends on motion and newly revealed surfaces. Campaign gameplay and other output resolutions can produce different results.
+[Watch the 20-second Max HQ and Showcase comparison](https://github.com/BesianSherifaj-AI/cyberpunk-graphics-launcher/releases/download/v1.1.0/Max-HQ-vs-Showcase-preview.mp4).
+
+Separate live-switch benchmarks exercised both quality profiles dropping to Combat. Long campaign sessions can behave differently from the benchmark.
 
 ## Build from source
 
 Run `./build.ps1` in PowerShell on 64-bit Windows. The script uses the Windows .NET Framework C# compiler and the WPF assemblies to produce `build/Cyberpunk Graphics Launcher.exe`. The interface is embedded in the executable. An optional personal banner named `Afterlife.jpg` beside the executable appears in the header.
 
-Run `powershell.exe -NoProfile -File .\test-profile.ps1` to exercise the release build against an isolated settings fixture. The test covers mode switching, full-rate processing, backup integrity, repeated launches and invalid configuration.
+Run `powershell.exe -NoProfile -File .\test-profile.ps1` to exercise the release build against an isolated settings fixture. The test covers all three profiles, full-rate HQ, backup integrity, repeated application, malformed configuration, occupied commands and the one-way Combat control.
